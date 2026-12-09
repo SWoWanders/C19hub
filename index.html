@@ -1508,6 +1508,10 @@
 
     <div id="essay-section">
       <p style="font-size:13px;color:var(--text-muted);margin-bottom:16px;">Describe the essay you want — topic, angle, tone, length. The AI will write it using the data and sources collected in this hub.</p>
+      <div style="margin-bottom:12px;">
+        <label for="free-ai" style="display:block;font-size:12px;color:var(--text-muted);margin-bottom:4px;">Free AI: your CutLab Worker URL, or a free Gemini key (aistudio.google.com/apikey). Saved only in this browser.</label>
+        <input id="free-ai" type="password" autocomplete="off" placeholder="https://cutlab.your-name.workers.dev  or  AIza..." style="width:100%;box-sizing:border-box;padding:8px 10px;background:var(--bg, #111);color:inherit;border:1px solid var(--border, #333);border-radius:4px;font-family:inherit;font-size:13px;">
+      </div>
       <textarea id="essay-prompt" placeholder="e.g. 'Write a 600-word analytical essay examining whether the evidence points more strongly to lab leak or natural origin, presenting both sides fairly and citing the key scientific and intelligence sources collected here. Conclude with what questions remain unanswered.'"></textarea>
       <div id="essay-controls">
         <button class="btn" id="essay-btn" onclick="generateEssay()">Generate Essay <span class="spinner" id="essay-spinner"></span></button>
@@ -1649,6 +1653,37 @@ CHANGED FACTS:
 Write in a clear, analytical, well-organized style. Be fair to all sides. Cite specific sources by name and link when possible. Do not invent data.
 `;
 
+  // Free AI: Gemini's free tier (directly, or through your CutLab Worker, which also falls back to
+  // Cloudflare Workers AI's free neurons when Gemini's daily limit is used up). No paid AI.
+  async function freeEssay(ai, system, prompt) {
+    if (/^https?:\/\//i.test(ai)) {
+      const res = await fetch(ai.replace(/\/+$/, '') + '/chat', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ system, prompt, maxTokens: 2000, prefer: 'quality', temperature: 0.5 })
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok || d.error) throw new Error((d.error && d.error.message) || 'Worker error ' + res.status);
+      return { text: d.text, engine: (d.engine === 'gemini' ? 'Gemini · ' : 'Workers AI · ') + d.model };
+    }
+    const tried = [];
+    for (const model of ['gemini-flash-latest', 'gemini-flash-lite-latest', 'gemini-2.5-flash-lite']) {
+      try {
+        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(ai)}`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts: [{ text: prompt }] }],
+            generationConfig: { maxOutputTokens: 4096, temperature: 0.5 } })
+        });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(`HTTP ${res.status} ${(d.error && d.error.message) || ''}`);
+        const text = (d.candidates?.[0]?.content?.parts || []).filter(p => p.text && !p.thought).map(p => p.text).join('').trim();
+        if (text) return { text, engine: 'Gemini · ' + model };
+        throw new Error('empty reply');
+      } catch (e) { tried.push(model + ': ' + e.message); }
+    }
+    throw new Error('Gemini: ' + tried.join(' | '));
+  }
+  try { const saved = localStorage.getItem('c19.freeAI'); if (saved) document.addEventListener('DOMContentLoaded', () => { document.getElementById('free-ai').value = saved; }); } catch (e) {}
+
   async function generateEssay() {
     const prompt = document.getElementById('essay-prompt').value.trim();
     if (!prompt) { alert('Please describe the essay you want.'); return; }
@@ -1663,22 +1698,14 @@ Write in a clear, analytical, well-organized style. Be fair to all sides. Cite s
     output.innerHTML = '<em style="color:var(--text-dim)">Generating essay…</em>';
 
     try {
-      const res = await fetch('https://api.anthropic.com/v1/messages', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: 'claude-sonnet-4-6',
-          max_tokens: 1000,
-          system: DATA_CONTEXT,
-          messages: [{ role: 'user', content: prompt }]
-        })
-      });
-      const data = await res.json();
-      const text = data.content?.map(b => b.text || '').join('') || 'No response.';
-      // Format paragraphs
+      const ai = document.getElementById('free-ai').value.trim();
+      if (!ai) throw new Error('Add your CutLab Worker URL or a free Gemini key above.');
+      try { localStorage.setItem('c19.freeAI', ai); } catch (e) {}
+      const { text, engine } = await freeEssay(ai, DATA_CONTEXT, prompt);
+      const esc = s => s.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
       output.innerHTML = text.split('\n\n').map(p =>
-        p.trim() ? `<p style="margin-bottom:1em">${p.replace(/\n/g,'<br>')}</p>` : ''
-      ).join('');
+        p.trim() ? `<p style="margin-bottom:1em">${esc(p).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/\n/g,'<br>')}</p>` : ''
+      ).join('') + `<p style="font-size:11px;color:var(--text-dim);margin-top:1.5em">Written free by ${esc(engine)}. Check facts against the sources in this hub.</p>`;
     } catch (e) {
       output.innerHTML = `<span style="color:var(--accent4)">Error: ${e.message}</span>`;
     } finally {
